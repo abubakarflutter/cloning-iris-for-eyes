@@ -92,13 +92,20 @@ let isQuitting = false
 
 // ─── Main window ─────────────────────────────────────────────────────────────
 
+function getIconPath () {
+  const p = path.join(__dirname, 'assets', 'icon.ico')
+  return fs.existsSync(p) ? p : null
+}
+
 function createMainWindow () {
+  const iconPath = getIconPath()
   mainWindow = new BrowserWindow({
     width: 420,
     height: 640,
     resizable: false,
     title: 'Iris Eye Care',
     backgroundColor: '#0f0f23',
+    ...(iconPath ? { icon: iconPath } : {}),
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
@@ -249,7 +256,10 @@ function rebuildTrayMenu () {
 }
 
 function createTray () {
-  const icon = nativeImage.createFromBuffer(buildOrangeIconBuffer(), { scaleFactor: 1 })
+  const icoPath = getIconPath()
+  const icon = icoPath
+    ? nativeImage.createFromPath(icoPath)
+    : nativeImage.createFromBuffer(buildOrangeIconBuffer(), { scaleFactor: 1 })
   tray = new Tray(icon)
   tray.setToolTip('Iris Eye Care')
   tray.on('click', () => {

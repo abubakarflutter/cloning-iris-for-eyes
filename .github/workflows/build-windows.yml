@@ -1,0 +1,50 @@
+name: Build Windows App
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build .exe (Windows x64)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Generate app icon
+        run: node scripts/generate-icon.js
+
+      - name: Build Windows executables
+        run: npx electron-builder --win
+        env:
+          # Allows electron-builder to publish if needed; harmless if not used
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: List build output
+        run: dir dist
+        shell: cmd
+
+      - name: Upload installer (.exe)
+        uses: actions/upload-artifact@v4
+        with:
+          name: Iris-Eye-Care-Installer
+          path: dist/*Setup*.exe
+          retention-days: 30
+          if-no-files-found: warn
+
+      - name: Upload portable (.exe)
+        uses: actions/upload-artifact@v4
+        with:
+          name: Iris-Eye-Care-Portable
+          path: dist/*Portable*.exe
+          retention-days: 30
+          if-no-files-found: warn
