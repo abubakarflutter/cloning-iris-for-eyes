@@ -1,0 +1,12 @@
+{
+  "name": "iris-eye-care",
+  "version": "1.0.0",
+  "description": "Eye protection software - blue light filter and break timer for Windows",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron ."
+  },
+  "devDependencies": {
+    "electron": "^28.0.0"
+  }
+}
