@@ -87,6 +87,7 @@ function buildOrangeIconBuffer () {
 
 let mainWindow = null
 let overlayWindow = null
+let overlayReady = false   // true once overlay page has fully loaded
 let tray = null
 let isQuitting = false
 
@@ -133,39 +134,52 @@ function createOverlayWindow () {
     width: bounds.width,
     height: bounds.height,
     transparent: true,
+    backgroundColor: '#00000000',  // fully transparent base; color comes from HTML
     frame: false,
     alwaysOnTop: true,
     skipTaskbar: true,
     focusable: false,
     hasShadow: false,
     show: false,
-    webPreferences: { nodeIntegration: false, contextIsolation: true }
+    webPreferences: {
+      nodeIntegration: false,
+      contextIsolation: true,
+      preload: path.join(__dirname, 'src', 'overlay-preload.js')
+    }
   })
   overlayWindow.setIgnoreMouseEvents(true)
   overlayWindow.setAlwaysOnTop(true, 'screen-saver')
-  overlayWindow.loadFile(path.join(__dirname, 'src', 'overlay.html'))
 
-  if (settings.overlayEnabled) {
-    overlayWindow.showInactive()
-    applyOverlayIntensity(settings.overlayIntensity)
-  }
+  // Only show/colour AFTER the page has fully loaded — calling before causes
+  // executeJavaScript / webContents.send to silently fail on Windows.
+  overlayWindow.webContents.on('did-finish-load', () => {
+    overlayReady = true
+    if (settings.overlayEnabled) {
+      overlayWindow.showInactive()
+      applyOverlayIntensity(settings.overlayIntensity)
+    }
+  })
+
+  overlayWindow.loadFile(path.join(__dirname, 'src', 'overlay.html'))
 }
 
 function applyOverlayIntensity (intensity) {
-  if (!overlayWindow || overlayWindow.isDestroyed()) return
-  // intensity 0–100 maps to alpha 0–0.55
+  if (!overlayReady || !overlayWindow || overlayWindow.isDestroyed()) return
+  // 0–100 maps to alpha 0–0.55
   const alpha = ((intensity / 100) * 0.55).toFixed(3)
-  overlayWindow.webContents.executeJavaScript(
-    `document.body.style.backgroundColor = 'rgba(255,100,30,${alpha})'`
-  )
+  // Use IPC send (more reliable than executeJavaScript for cross-window updates)
+  overlayWindow.webContents.send('overlay-set-color', `rgba(255,100,30,${alpha})`)
 }
 
 function toggleOverlay (enabled) {
   settings.overlayEnabled = enabled
   persistSettings()
   if (enabled) {
-    overlayWindow.showInactive()
-    applyOverlayIntensity(settings.overlayIntensity)
+    // If overlay hasn't loaded yet, did-finish-load will handle the show
+    if (overlayReady) {
+      overlayWindow.showInactive()
+      applyOverlayIntensity(settings.overlayIntensity)
+    }
   } else {
     overlayWindow.hide()
   }

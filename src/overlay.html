@@ -7,7 +7,9 @@
     html, body {
       width: 100vw;
       height: 100vh;
-      background-color: rgba(255, 100, 30, 0.15);
+      /* Start fully transparent; overlay-preload.js sets the real colour via IPC
+         only after the page has loaded and the overlay is shown. */
+      background-color: transparent;
       pointer-events: none;
       overflow: hidden;
     }

@@ -381,10 +381,13 @@
 </div>
 
 <script>
-  const { iris } = window
+  // window.iris is exposed by preload.js via contextBridge.
+  // If it's missing the preload failed — guard every call so the UI stays usable.
+  const iris = window.iris || null
+  if (!iris) console.error('[Iris] window.iris not found — IPC bridge unavailable')
 
-  // ── State ────────────────────────────────────────────────────────────────
-  let totalSeconds = 0   // total seconds for current phase (for progress bar)
+  // ── State ─────────────────────────────────────────────────────────────────
+  let totalSeconds = 0
 
   // ── Elements ──────────────────────────────────────────────────────────────
   const overlayToggle   = document.getElementById('overlay-toggle')
@@ -414,33 +417,29 @@
     timerClock.className   = `timer-clock ${state}`
 
     const labels = { idle: 'Idle', working: 'Working', break: 'Break Time!' }
-    timerBadge.textContent  = labels[state] || state
-    timerBadge.className    = `timer-badge ${state}`
+    timerBadge.textContent = labels[state] || state
+    timerBadge.className   = `timer-badge ${state}`
 
-    // Progress bar
     if (state === 'idle') {
       progressFill.style.width = '0%'
-      progressFill.className = 'progress-fill'
+      progressFill.className   = 'progress-fill'
     } else {
       const pct = totalSeconds > 0
-        ? Math.max(0, ((totalSeconds - remaining) / totalSeconds) * 100)
-        : 0
+        ? Math.max(0, ((totalSeconds - remaining) / totalSeconds) * 100) : 0
       progressFill.style.width = pct + '%'
       progressFill.className   = `progress-fill ${state === 'break' ? 'break' : ''}`
     }
 
-    // Footer
     const isRunning = state !== 'idle'
-    btnStart.disabled = isRunning
-    btnStop.disabled  = !isRunning
-    statusDot.className  = `status-dot ${isRunning ? 'active' : ''}`
-    statusText.textContent = state === 'working'
+    btnStart.disabled       = isRunning
+    btnStop.disabled        = !isRunning
+    statusDot.className     = `status-dot ${isRunning ? 'active' : ''}`
+    statusText.textContent  = state === 'working'
       ? `Working — ${fmt(remaining)} left`
-      : state === 'break'
-        ? `Break — rest your eyes!`
-        : 'Ready'
+      : state === 'break' ? 'Break — rest your eyes!' : 'Ready'
   }
 
+  // Pure DOM update — no IPC dependency; must always work regardless of iris
   function updateIntensityUI (val) {
     intensityVal.textContent = val + '%'
     const alpha = ((val / 100) * 0.55).toFixed(3)
@@ -448,68 +447,91 @@
       `linear-gradient(to right, transparent, rgba(255,100,30,${alpha}))`
   }
 
-  // ── Init ──────────────────────────────────────────────────────────────────
-  async function init () {
-    const s = await iris.getSettings()
-    overlayToggle.checked    = s.overlayEnabled
-    intensitySlider.value    = s.overlayIntensity
-    workInput.value          = s.workDuration
-    breakInput.value         = s.breakDuration
-    updateIntensityUI(s.overlayIntensity)
-    totalSeconds = s.workDuration * 60
+  // ── Register IPC event listeners FIRST (synchronous, before any async call)
+  // Doing this at the top prevents "unregistered before main sends events" issues.
+  if (iris) {
+    iris.onTimerTick(({ state, remaining }) => updateClockUI({ state, remaining }))
+    iris.onBreakStart(() => { totalSeconds = Number(breakInput.value) || 20 })
+    iris.onBreakEnd(()   => { totalSeconds = Number(workInput.value) * 60 })
+    iris.onSettingsUpdated((s) => { overlayToggle.checked = s.overlayEnabled })
+  }
 
-    const ts = await iris.getTimerState()
-    if (ts.state !== 'idle') {
-      totalSeconds = ts.state === 'working'
-        ? s.workDuration * 60
-        : s.breakDuration
+  // ── Init: load persisted settings ─────────────────────────────────────────
+  async function init () {
+    if (!iris) return
+
+    try {
+      const s = await iris.getSettings()
+      overlayToggle.checked = s.overlayEnabled
+      intensitySlider.value = s.overlayIntensity
+      workInput.value       = s.workDuration
+      breakInput.value      = s.breakDuration
+      updateIntensityUI(s.overlayIntensity)
+      totalSeconds = s.workDuration * 60
+    } catch (err) {
+      console.error('[Iris] getSettings failed:', err)
     }
-    updateClockUI(ts)
+
+    try {
+      const ts = await iris.getTimerState()
+      if (ts.state !== 'idle') {
+        totalSeconds = ts.state === 'working'
+          ? Number(workInput.value) * 60
+          : Number(breakInput.value)
+      }
+      updateClockUI(ts)
+    } catch (err) {
+      console.error('[Iris] getTimerState failed:', err)
+    }
   }
   init()
 
-  // ── Blue light filter ─────────────────────────────────────────────────────
-  overlayToggle.addEventListener('change', () => {
-    iris.toggleOverlay(overlayToggle.checked)
+  // ── Blue light filter controls ─────────────────────────────────────────────
+  overlayToggle.addEventListener('change', async () => {
+    if (!iris) return
+    try {
+      await iris.toggleOverlay(overlayToggle.checked)
+    } catch (err) {
+      console.error('[Iris] toggleOverlay failed:', err)
+      overlayToggle.checked = !overlayToggle.checked  // revert visual on failure
+    }
   })
 
   let intensityDebounce
   intensitySlider.addEventListener('input', () => {
     const val = Number(intensitySlider.value)
-    updateIntensityUI(val)
+    updateIntensityUI(val)   // always runs — no IPC needed for the display
+    if (!iris) return
     clearTimeout(intensityDebounce)
-    intensityDebounce = setTimeout(() => iris.setIntensity(val), 80)
+    intensityDebounce = setTimeout(async () => {
+      try { await iris.setIntensity(val) }
+      catch (err) { console.error('[Iris] setIntensity failed:', err) }
+    }, 80)
   })
 
-  // ── Timer controls ────────────────────────────────────────────────────────
-  btnStart.addEventListener('click', () => {
-    const workDuration  = Math.max(1,   parseInt(workInput.value)  || 20)
-    const breakDuration = Math.max(5,   parseInt(breakInput.value) || 20)
+  // ── Timer controls ─────────────────────────────────────────────────────────
+  btnStart.addEventListener('click', async () => {
+    const workDuration  = Math.max(1, parseInt(workInput.value)  || 20)
+    const breakDuration = Math.max(5, parseInt(breakInput.value) || 20)
     workInput.value  = workDuration
     breakInput.value = breakDuration
-    totalSeconds = workDuration * 60
-    iris.startTimer({ workDuration, breakDuration })
+    totalSeconds     = workDuration * 60
+    if (!iris) return
+    try {
+      await iris.startTimer({ workDuration, breakDuration })
+    } catch (err) {
+      console.error('[Iris] startTimer failed:', err)
+    }
   })
 
-  btnStop.addEventListener('click', () => {
-    iris.stopTimer()
+  btnStop.addEventListener('click', async () => {
     totalSeconds = Number(workInput.value) * 60
-  })
-
-  // ── Timer events from main process ────────────────────────────────────────
-  iris.onTimerTick(({ state, remaining }) => updateClockUI({ state, remaining }))
-
-  iris.onBreakStart(() => {
-    totalSeconds = Number(breakInput.value) || 20
-  })
-
-  iris.onBreakEnd(() => {
-    totalSeconds = Number(workInput.value) * 60
-  })
-
-  // ── Tray-triggered setting changes ────────────────────────────────────────
-  iris.onSettingsUpdated((s) => {
-    overlayToggle.checked = s.overlayEnabled
+    if (!iris) return
+    try {
+      await iris.stopTimer()
+    } catch (err) {
+      console.error('[Iris] stopTimer failed:', err)
+    }
   })
 </script>
 </body>
